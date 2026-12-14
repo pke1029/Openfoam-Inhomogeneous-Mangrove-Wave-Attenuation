@@ -1,5 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
+import copy
 
 class Vert:
 
@@ -101,7 +102,7 @@ class Mesh:
         self.verts = []
         self.edges = []
         self.blocks = []
-        self.patches = {}
+        self.patches = []
         self.add_patch("top")
         self.add_patch("bottom", "wall")
         self.patchpairs = []
@@ -139,22 +140,32 @@ class Mesh:
         w2 = self.verts[v2.id + 1]
         w3 = self.verts[v3.id + 1]
         self.blocks.append(Block(v0, v1, v2, v3, w0, w1, w2, w3, nx, ny, self.nz, gx, gy, self.gz))
-        self.patches["bottom"].add_face(Face(v0, v1, v2, v3))
-        self.patches["top"].add_face(Face(w0, w1, w2, w3))
+        self.add_patch("bottom", faces=[Face(v0, v1, v2, v3)])
+        self.add_patch("top", faces=[Face(w0, w1, w2, w3)])
 
-    def add_patch(self, name, ptype="patch", verts=[]):
-        faces = []
+    def extrude_edge(self, verts, x=None, y=None, nx=4, ny=4):
+        new_verts = []
+        for v in verts:
+            w = self.add_vert(x or v.x, y or v.y)
+            new_verts.append(w)
+        for i in range(len(verts)-1):
+            self.add_block(verts[i], verts[i+1], new_verts[i+1], new_verts[i], nx=nx, ny=ny)
+        return new_verts
+
+    def add_patch(self, name, ptype="patch", verts=[], faces=[]):
+        faces = faces or []
         for i in range(len(verts)-1):
             v0 = verts[i]
             v1 = verts[i+1]
             w0 = self.verts[v0.id+1]
             w1 = self.verts[v1.id+1]
             faces.append(Face(v0, v1, w1, w0))
-        if name in self.patches.keys():
-            self.patches[name].faces.extend(faces)
-        else:
-            self.patches[name] = Patch(name, ptype, faces)
-    
+        for patch in self.patches:
+            if patch.name == name:
+                patch.faces.extend(faces)
+                return
+        self.patches.append(Patch(name, ptype, faces))
+
     def add_patchpair(self, patch1, patch2):
         pp = Patchpair(patch1, patch2)
         self.patchpairs.append(pp)
@@ -189,11 +200,7 @@ class Mesh:
         return self.write_section("blocks", self.blocks)
 
     def write_patches(self):
-        text = "boundary\n(\n"
-        for p in self.patches.values():
-            text += f"{p}"
-        text += ");\n\n"
-        return text
+        return self.write_section("boundary", self.patches)
     
     def write_patchpairs(self):
         return self.write_section("mergePatchPairs", self.patchpairs)
@@ -249,3 +256,91 @@ scale   1;
             b.nx = max(b.nx // sx, 1) 
             b.ny = max(b.ny // sy, 1)
             b.nz = max(b.nz // sz, 1)
+    
+    def copy(self):
+        return copy.deepcopy(self)
+    
+    def translate(self, dx=0, dy=0):
+        for v in self.verts:
+            v.x += dx
+            v.y += dy
+        for e in self.edges:
+            e.x += dx
+            e.y += dy
+    
+    def mirror(self, axis="x"):
+        if axis not in ["x", "y"]:
+            raise ValueError("axis must be 'x' or 'y'")
+        if axis == "x":
+            for v in self.verts:
+                v.x = -v.x
+            for e in self.edges:
+                e.x = -e.x
+        elif axis == "y":
+            for v in self.verts:
+                v.y = -v.y
+            for e in self.edges:
+                e.y = -e.y
+
+    def rotate(self, angle):
+        c = np.cos(angle)
+        s = np.sin(angle)
+        for v in self.verts:
+            x_new = c*v.x - s*v.y
+            y_new = s*v.x + c*v.y
+            v.x = x_new
+            v.y = y_new
+        for e in self.edges:
+            x_new = c*e.x - s*e.y
+            y_new = s*e.x + c*e.y
+            e.x = x_new
+            e.y = y_new
+    
+    def append(self, other):
+        offset = len(self.verts)
+        for v in other.verts:
+            v.set_id(v.id + offset)
+            self.verts.append(v)
+        self.edges.extend(other.edges)
+        self.blocks.extend(other.blocks)
+        self.patchpairs.extend(other.patchpairs)
+        for patch in other.patches:
+            self.add_patch(patch.name, patch.ptype, faces=patch.faces)
+
+    def swap_patches(self, patch1_name, patch2_name):
+        patch1 = None
+        patch2 = None
+        for patch in self.patches:
+            if patch.name == patch1_name:
+                patch1 = patch
+            elif patch.name == patch2_name:
+                patch2 = patch
+        if not patch1 or not patch2:
+            raise ValueError("One or both patches not found")
+        # swap the names
+        patch1.name, patch2.name = patch2.name, patch1.name
+
+    def rename_patch(self, old_name, new_name):
+        for patch in self.patches:
+            if patch.name == old_name:
+                patch.name = new_name
+                return patch
+        raise ValueError(f"Patch {old_name} not found")
+
+    def extrude_patch(self, patch_name, dx=0, dy=0, nx=4, ny=4):
+        patch = None
+        for p in self.patches:
+            if p.name == patch_name:
+                patch = p
+                break
+        if not patch:
+            raise ValueError(f"Patch {patch_name} not found")
+        new_verts = []
+        for face in patch.faces:
+            v0 = face.v0
+            v1 = face.v1
+            w0 = self.add_vert(v0.x + dx, v0.y + dy)
+            w1 = self.add_vert(v1.x + dx, v1.y + dy)
+            new_verts.append((w0, w1))
+            self.add_block(v0, v1, w1, w0, nx=nx, ny=ny)
+        return new_verts
